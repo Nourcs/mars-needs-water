@@ -36,7 +36,7 @@ namespace MarsNeedsWater.Earth
         public static float StepFor(int z) { return z >= 14 ? 1f : z >= 12 ? 2f : z >= 10 ? 8f : 32f; }
 
         /// <summary>The share of each terrace's height range that is its sloping bank (the rest lies flat).</summary>
-        public const float Bank = 0.16f;
+        public const float Bank = 0.3f;
 
         /// <summary>
         /// Our own take on stepped ground: not cubes but layers, like a relief model cut from stacked sheets. Smooth
@@ -47,8 +47,12 @@ namespace MarsNeedsWater.Earth
         {
             float q = e / step, k = (float)Math.Floor(q), f = q - k;
             float r = (f - (1f - Bank)) / Bank;
-            return (k + (r > 0 ? r : 0)) * step;
+            if (r < 0) r = 0;
+            return (k + r * r * (3f - 2f * r)) * step;       // the bank eases out of one terrace and into the next
         }
+
+        /// <summary>How many flat strips a bank's curve is drawn with.</summary>
+        const int BankStrips = 4;
 
         /// <summary>A number on a grid of n x n cells at u, v (0..1), read the way the ground mesh is cut (each cell in two triangles).</summary>
         internal static float Read(float[] a, int n, double u, double v)
@@ -312,47 +316,47 @@ namespace MarsNeedsWater.Earth
                 float lo = Math.Min(te[0], Math.Min(te[1], te[2])), hi = Math.Max(te[0], Math.Max(te[1], te[2]));
                 int k0 = (int)Math.Floor(lo / S), k1 = (int)Math.Floor(hi / S);
                 if (k1 - k0 > 400) k1 = k0 + 400;
+                // the slope of the land across this triangle (height gained per metre east and north)
+                float x0, y0, z0, x1, y1, z1, x2, y2, z2;
+                TileResult.Interp(bas, ti[0] / F, tj[0] / F, out x0, out y0, out z0);
+                TileResult.Interp(bas, ti[1] / F, tj[1] / F, out x1, out y1, out z1);
+                TileResult.Interp(bas, ti[2] / F, tj[2] / F, out x2, out y2, out z2);
+                float ux = x1 - x0, uz = z1 - z0, vx = x2 - x0, vz = z2 - z0, de1 = te[1] - te[0], de2 = te[2] - te[0];
+                float det = ux * vz - uz * vx;
+                gradX = gradZ = 0;
+                if (Math.Abs(det) > 1e-9f) { gradX = (de1 * vz - de2 * uz) / det; gradZ = (ux * de2 - vx * de1) / det; }
                 for (int k = k0; k <= k1; k++)
                 {
                     float flatTop = (k + 1f - Bank) * S;
                     // the flat of terrace k
                     Load(); Clip(k * S, true); if (pn >= 3) Clip(flatTop, false);
                     if (pn >= 3) Emit(k * S, false, flatTop);
-                    // and its bank up to the next
-                    Load(); Clip(flatTop, true); if (pn >= 3) Clip((k + 1) * S, false);
-                    if (pn >= 3) Emit(k * S, true, flatTop);
+                    // and its bank up to the next, a curve drawn in a few strips
+                    for (int q = 0; q < BankStrips; q++)
+                    {
+                        Load(); Clip(flatTop + Bank * S * q / BankStrips, true); if (pn >= 3) Clip(flatTop + Bank * S * (q + 1) / BankStrips, false);
+                        if (pn >= 3) Emit(k * S, true, flatTop);
+                    }
                 }
             }
+
+            float gradX, gradZ;
 
             void Load() { pn = 3; for (int q = 0; q < 3; q++) { pi[q] = ti[q]; pj[q] = tj[q]; pe[q] = te[q]; } }
 
             void Emit(float level, bool bank, float flatTop)
             {
                 float par = Parity(level);
-                float nx = 0, ny = 1, nz = 0;
-                if (bank)
-                {
-                    // which way the bank faces: against the slope of the triangle's own heights
-                    float x0, y0, z0, x1, y1, z1, x2, y2, z2;
-                    TileResult.Interp(bas, ti[0] / F, tj[0] / F, out x0, out y0, out z0);
-                    TileResult.Interp(bas, ti[1] / F, tj[1] / F, out x1, out y1, out z1);
-                    TileResult.Interp(bas, ti[2] / F, tj[2] / F, out x2, out y2, out z2);
-                    float ux = x1 - x0, uz = z1 - z0, vx = x2 - x0, vz = z2 - z0, de1 = te[1] - te[0], de2 = te[2] - te[0];
-                    float det = ux * vz - uz * vx;
-                    if (Math.Abs(det) > 1e-9f)
-                    {
-                        float gx = (de1 * vz - de2 * uz) / det / Bank, gz = (ux * de2 - vx * de1) / det / Bank;     // the bank is 1 / Bank times as steep as the land
-                        float len = (float)Math.Sqrt(gx * gx + gz * gz + 1f);
-                        nx = -gx / len; ny = 1f / len; nz = -gz / len;
-                    }
-                }
                 int first = -1, prev = -1;
                 for (int q = 0; q < pn; q++)
                 {
                     float r = bank ? Math.Max(0f, Math.Min(1f, (pe[q] - flatTop) / (Bank * S))) : 0f;
-                    int v = Vert(pi[q], pj[q], level + r * S, nx, ny, nz, r, bank ? 1 : 0, par);
+                    // the surface turns smoothly: flat where the bank meets a terrace, steepest half way up
+                    float steep = bank ? 6f * r * (1f - r) / Bank : 0f;
+                    float nx = -gradX * steep, nz = -gradZ * steep, len = (float)Math.Sqrt(nx * nx + nz * nz + 1f);
+                    int v = Vert(pi[q], pj[q], level + r * r * (3f - 2f * r) * S, nx / len, 1f / len, nz / len, r, bank ? 1 : 0, par);
                     if (q == 0) first = v;
-                    else if (q >= 2) M.Tri(first, prev, v, nx, ny, nz);
+                    else if (q >= 2) M.Tri(first, prev, v, 0, 1, 0);
                     prev = v;
                 }
             }
@@ -369,9 +373,9 @@ namespace MarsNeedsWater.Earth
                     float lo = Math.Min(ea, eb), hi = Math.Max(ea, eb);
                     int k0 = (int)Math.Floor(lo / S), k1 = Math.Min(k0 + 400, (int)Math.Floor(hi / S));
                     for (int k = k0; k <= k1 + 1; k++)
-                        for (int h = 0; h < 2; h++)
+                        for (int h = 0; h < BankStrips; h++)
                         {
-                            float bound = h == 0 ? k * S : (k + 1f - Bank) * S;
+                            float bound = (k + 1f - Bank + Bank * h / BankStrips) * S;
                             if (bound > lo && bound < hi) cuts.Add((bound - ea) / (eb - ea));
                         }
                     cuts.Sort();
@@ -381,7 +385,7 @@ namespace MarsNeedsWater.Earth
                 {
                     float f0 = cuts[q], f1 = cuts[q + 1];
                     float e0 = ea + (eb - ea) * f0, e1 = ea + (eb - ea) * f1;
-                    float y0 = Terrace(e0 + (e1 - e0) * 1e-4f, S), y1 = Terrace(e1 - (e1 - e0) * 1e-4f, S);
+                    float y0 = Terrace(e0, S), y1 = Terrace(e1, S);
                     float gi0 = ai + (bi - ai) * f0, gj0 = aj + (bj - aj) * f0, gi1 = ai + (bi - ai) * f1, gj1 = aj + (bj - aj) * f1;
                     int a = Vert(gi0, gj0, y0, nx, 0, nz, 0.5f, 1, 0), b = Vert(gi1, gj1, y1, nx, 0, nz, 0.5f, 1, 0);
                     int c = Vert(gi0, gj0, y0 - deep, nx, 0, nz, 0.5f, 1, 0), d = Vert(gi1, gj1, y1 - deep, nx, 0, nz, 0.5f, 1, 0);
@@ -665,30 +669,35 @@ namespace MarsNeedsWater.Earth
         static void Facets(MeshData m, float x0, float y0, float z0, float r0, float x1, float y1, float z1, float r1, int sides, float turn, uint col, float kind, float seed, bool lid, bool floor)
         {
             float[] p = quad;
+            sides += 4;      // rounder
+            float run = r0 - r1, riseY = y1 - y0, nl = (float)Math.Sqrt(riseY * riseY + run * run);
+            float outw = nl > 1e-6f ? riseY / nl : 0, up = nl > 1e-6f ? run / nl : 1;
             for (int k = 0; k < sides; k++)
             {
                 double a0 = turn + k * 2 * Math.PI / sides, a1 = turn + (k + 1) * 2 * Math.PI / sides;
                 float c0 = (float)Math.Cos(a0), s0 = (float)Math.Sin(a0), c1 = (float)Math.Cos(a1), s1 = (float)Math.Sin(a1);
                 p[0] = x1 + c0 * r1; p[1] = y1; p[2] = z1 + s0 * r1; p[3] = x1 + c1 * r1; p[4] = y1; p[5] = z1 + s1 * r1;
                 p[6] = x0 + c0 * r0; p[7] = y0; p[8] = z0 + s0 * r0; p[9] = x0 + c1 * r0; p[10] = y0; p[11] = z0 + s1 * r0;
-                // which way the face looks: outwards, tipped by its slope
-                float mx = (c0 + c1) * 0.5f, mz = (s0 + s1) * 0.5f, ml = (float)Math.Sqrt(mx * mx + mz * mz);
-                mx /= ml; mz /= ml;
-                float run = (r0 - r1) * ml + (x0 - x1) * mx + (z0 - z1) * mz, riseY = y1 - y0;
-                float nl = (float)Math.Sqrt(riseY * riseY + run * run);
-                float nx = nl > 1e-6f ? mx * riseY / nl : 0, ny = nl > 1e-6f ? run / nl : 1, nz = nl > 1e-6f ? mz * riseY / nl : 0;
-                Quad(m, p, nx, ny, nz, k, 0, k, 0, col, 0, kind, seed + k * 1.37f);
+                float mx = (c0 + c1) * 0.5f, mz = (s0 + s1) * 0.5f;
+                Quad(m, p, mx * outw, up, mz * outw, 0, 0, 0, 0, col, 0, kind, seed);
+                // each corner looks straight out from the middle, so light rolls round the shape instead of breaking at every face
+                int o = (m.Count - 4) * 3;
+                for (int q = 0; q < 4; q++)
+                {
+                    float c = (q & 1) == 0 ? c0 : c1, sn = (q & 1) == 0 ? s0 : s1;
+                    m.N[o + q * 3] = c * outw; m.N[o + q * 3 + 1] = up; m.N[o + q * 3 + 2] = sn * outw;
+                }
                 if (lid && r1 > 1e-4f)
                 {
                     p[0] = x1; p[1] = y1; p[2] = z1; p[3] = x1 + c0 * r1; p[4] = y1; p[5] = z1 + s0 * r1;
                     p[6] = x1 + c1 * r1; p[7] = y1; p[8] = z1 + s1 * r1; p[9] = p[6]; p[10] = p[7]; p[11] = p[8];
-                    Quad(m, p, 0, 1, 0, 0, 0, 0, 0, col, 0, kind, seed + 31f);
+                    Quad(m, p, 0, 1, 0, 0, 0, 0, 0, col, 0, kind, seed);
                 }
                 if (floor && r0 > 1e-4f)
                 {
                     p[0] = x0; p[1] = y0; p[2] = z0; p[3] = x0 + c0 * r0; p[4] = y0; p[5] = z0 + s0 * r0;
                     p[6] = x0 + c1 * r0; p[7] = y0; p[8] = z0 + s1 * r0; p[9] = p[6]; p[10] = p[7]; p[11] = p[8];
-                    Quad(m, p, 0, -1, 0, 0, 0, 0, 0, col, 0, kind, seed + 37f);
+                    Quad(m, p, 0, -1, 0, 0, 0, 0, 0, col, 0, kind, seed);
                 }
             }
         }
@@ -725,7 +734,7 @@ namespace MarsNeedsWater.Earth
                 {
                     float R = H * 0.42f * wide;
                     Facets(m, x, g, z, R * 0.7f, x, g + H * 0.35f, z, R, 6, turn, leaf, 2, seed, false, false);
-                    Facets(m, x, g + H * 0.35f, z, R, x + (Rnd(ref s) - 0.5f) * R * 0.4f, g + H * 0.75f, z + (Rnd(ref s) - 0.5f) * R * 0.4f, R * 0.4f, 6, turn, leaf, 2, seed + 50, true, false);
+                    Facets(m, x, g + H * 0.35f, z, R, x + (Rnd(ref s) - 0.5f) * R * 0.4f, g + H * 0.75f, z + (Rnd(ref s) - 0.5f) * R * 0.4f, R * 0.4f, 6, turn, leaf, 2, seed, true, false);
                 }
                 else if (kind == TreeSpecies.Spruce || kind == TreeSpecies.Fir)
                 {
@@ -736,7 +745,7 @@ namespace MarsNeedsWater.Earth
                     for (int k = 0; k < tiers; k++)
                     {
                         float r = R * (1f - 0.27f * k), top = k == tiers - 1 ? 0f : r * 0.42f;
-                        Facets(m, x, y, z, r, x, y + span * (k == tiers - 1 ? 1f : 1.25f), z, top, 6, turn + k * 0.5f, leaf, 2, seed + k * 60, false, true);
+                        Facets(m, x, y, z, r, x, y + span * (k == tiers - 1 ? 1f : 1.25f), z, top, 6, turn + k * 0.5f, leaf, 2, seed, false, true);
                         y += span;
                     }
                 }
@@ -744,16 +753,16 @@ namespace MarsNeedsWater.Earth
                 {
                     float R = Math.Max(0.3f, H * 0.085f * wide);
                     Facets(m, x, g, z, H * 0.03f, x, g + H * 0.1f, z, H * 0.03f, 5, turn, bark, 0, seed, false, false);
-                    Facets(m, x, g + H * 0.07f, z, R * 0.55f, x, g + H * 0.35f, z, R, 6, turn, leaf, 2, seed + 10, false, true);
-                    Facets(m, x, g + H * 0.35f, z, R, x, g + H * 0.75f, z, R * 0.7f, 6, turn, leaf, 2, seed + 70, false, false);
-                    Facets(m, x, g + H * 0.75f, z, R * 0.7f, x, g + H, z, 0, 6, turn, leaf, 2, seed + 130, false, false);
+                    Facets(m, x, g + H * 0.07f, z, R * 0.55f, x, g + H * 0.35f, z, R, 6, turn, leaf, 2, seed, false, true);
+                    Facets(m, x, g + H * 0.35f, z, R, x, g + H * 0.75f, z, R * 0.7f, 6, turn, leaf, 2, seed, false, false);
+                    Facets(m, x, g + H * 0.75f, z, R * 0.7f, x, g + H, z, 0, 6, turn, leaf, 2, seed, false, false);
                 }
                 else if (kind == TreeSpecies.Palm || kind == TreeSpecies.DatePalm)
                 {
                     float lx = (Rnd(ref s) - 0.5f) * H * 0.18f, lz = (Rnd(ref s) - 0.5f) * H * 0.18f;      // palms lean
                     Facets(m, x, g, z, H * 0.035f, x + lx, g + H * 0.9f, z + lz, H * 0.025f, 5, turn, bark, 0, seed, false, false);
                     float R = Math.Min(2.2f, H * 0.3f * wide);
-                    Facets(m, x + lx, g + H * 0.8f, z + lz, R, x + lx, g + H, z + lz, R * 0.12f, 8, turn, leaf, 2, seed + 10, true, true);
+                    Facets(m, x + lx, g + H * 0.8f, z + lz, R, x + lx, g + H, z + lz, R * 0.12f, 8, turn, leaf, 2, seed, true, true);
                 }
                 else
                 {
@@ -769,9 +778,9 @@ namespace MarsNeedsWater.Earth
                     Facets(m, x, g, z, H * 0.045f, cx, g + th + ch * 0.2f, cz, H * 0.03f, 5, turn, bark, 0, seed, false, false);
                     float y0 = g + th - ch * 0.08f, y1 = g + th + ch * (flat ? 0.3f : 0.34f), y2 = g + th + ch * (flat ? 0.6f : 0.72f), y3 = g + H;
                     float r1 = R * (0.92f + 0.16f * Rnd(ref s)), r2 = R * (flat ? 0.9f : 0.74f) * (0.9f + 0.2f * Rnd(ref s));
-                    Facets(m, cx, y0, cz, R * (flat ? 0.45f : 0.5f), cx, y1, cz, r1, sides, turn, leaf, 2, seed + 10, false, true);
-                    Facets(m, cx, y1, cz, r1, cx + lx * 0.5f, y2, cz + lz * 0.5f, r2, sides, turn, leaf, 2, seed + 70, false, false);
-                    Facets(m, cx + lx * 0.5f, y2, cz + lz * 0.5f, r2, x + lx, y3, z + lz, r2 * (flat ? 0.5f : 0.36f), sides, turn, leaf, 2, seed + 130, true, false);
+                    Facets(m, cx, y0, cz, R * (flat ? 0.45f : 0.5f), cx, y1, cz, r1, sides, turn, leaf, 2, seed, false, true);
+                    Facets(m, cx, y1, cz, r1, cx + lx * 0.5f, y2, cz + lz * 0.5f, r2, sides, turn, leaf, 2, seed, false, false);
+                    Facets(m, cx + lx * 0.5f, y2, cz + lz * 0.5f, r2, x + lx, y3, z + lz, r2 * (flat ? 0.5f : 0.36f), sides, turn, leaf, 2, seed, true, false);
                 }
             }
         }
