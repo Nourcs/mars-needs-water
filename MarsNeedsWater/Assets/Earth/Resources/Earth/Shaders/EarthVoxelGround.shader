@@ -1,5 +1,6 @@
-// The ground of the voxel look (Core/Voxel.cs): block columns. Every block takes the colour of the square's ground
-// picture at its own middle, its own random shade, and earth under the grass on its sides.
+// The ground of the layered look (Core/Voxel.cs): flat terraces joined by short sloping banks, like a relief model
+// cut from stacked sheets. Colours come clean from the square's ground picture; the banks are a shade deeper with a
+// light lip. uv1: x = 0 at the foot of a bank to 1 at its top, y = 1 on banks, z = odd or even terrace.
 Shader "MarsNeedsWater/EarthVoxelGround"
 {
     Properties
@@ -18,6 +19,7 @@ Shader "MarsNeedsWater/EarthVoxelGround"
         TEXTURE2D(_BaseMap);
         CBUFFER_START(UnityPerMaterial)
             float4 _BaseMap_ST;
+            float4 _BaseMap_TexelSize;
             float _VoxN;
             float _VoxSeed;
         CBUFFER_END
@@ -45,7 +47,7 @@ Shader "MarsNeedsWater/EarthVoxelGround"
             struct Varyings
             {
                 float4 positionCS : SV_POSITION; float2 uv : TEXCOORD0; float3 positionWS : TEXCOORD1; float3 normalWS : TEXCOORD2;
-                float fog : TEXCOORD3; float2 extra : TEXCOORD4; float3 normalOS : TEXCOORD5;
+                float fog : TEXCOORD3; float2 extra : TEXCOORD4; float level : TEXCOORD5;
             };
 
             Varyings vert(Attributes v)
@@ -55,7 +57,7 @@ Shader "MarsNeedsWater/EarthVoxelGround"
                 o.positionCS = p.positionCS;
                 o.positionWS = p.positionWS;
                 o.normalWS = TransformObjectToWorldNormal(v.normalOS);
-                o.normalOS = v.normalOS;
+                o.level = v.extra.z;
                 o.uv = v.uv;
                 o.extra = v.extra.xy;
                 o.fog = ComputeFogFactor(p.positionCS.z);
@@ -64,41 +66,27 @@ Shader "MarsNeedsWater/EarthVoxelGround"
 
             half4 frag(Varyings i) : SV_Target
             {
-                float side = step(0.5, i.extra.y);
-                float2 g = i.uv * _VoxN;
-                float far = saturate(max(fwidth(g.x), fwidth(g.y)) * 1.5 - 0.5);
-                // a side face lies on the line between two columns: it belongs to the one behind it
-                float2 own = g + float2(-i.normalOS.x, i.normalOS.z) * 0.5 * side;
-                float2 cell = clamp(floor(own), 0.0, _VoxN - 1.0);
-                half4 px = SAMPLE_TEXTURE2D_LOD(_BaseMap, sampler_PointClamp, (cell + 0.5) / _VoxN, 0);
-                half3 soft = SAMPLE_TEXTURE2D(_BaseMap, sampler_LinearClamp, i.uv).rgb;
-                half3 col = lerp(px.rgb, soft, far * (1.0 - side));
-                float kind = floor(px.a * 255.0 + 0.5);
-
-                float depth = i.extra.x;                    // blocks below the top of this column (sides only)
-                float row = floor(depth + 0.0001) * side;
-                float2 inside = frac(g);
-                if (side > 0.5)
-                {
-                    float along = abs(i.normalOS.x) > 0.5 ? g.y : g.x;
-                    inside = float2(frac(along), frac(depth));
-                    // what is under the top: earth under grass and crops, stone under snow and paving
-                    half3 earth = half3(0.26, 0.155, 0.085);
-                    half3 stone = half3(0.2, 0.19, 0.18);
-                    float under = smoothstep(0.2, 0.22, depth);
-                    if (kind < 3.5) col = lerp(col, earth, under);
-                    else if (kind > 5.5 && kind < 7.5) col = lerp(col, stone, under);
-                    else col *= lerp(1.0, 0.86, under);
-                    cell += float2(abs(i.normalOS.x) > 0.5 ? 0.0 : 0.37, abs(i.normalOS.x) > 0.5 ? 0.37 : 0.0);
-                }
+                // the ground picture, read through a small soft brush: its little squares would show as saw teeth along paths
+                float2 px = _BaseMap_TexelSize.xy * 0.6;
+                half3 col = (SAMPLE_TEXTURE2D(_BaseMap, sampler_LinearClamp, i.uv + float2(px.x, px.y)).rgb + SAMPLE_TEXTURE2D(_BaseMap, sampler_LinearClamp, i.uv + float2(-px.x, px.y)).rgb
+                           + SAMPLE_TEXTURE2D(_BaseMap, sampler_LinearClamp, i.uv + float2(px.x, -px.y)).rgb + SAMPLE_TEXTURE2D(_BaseMap, sampler_LinearClamp, i.uv - float2(px.x, px.y)).rgb) * 0.25;
                 col = ToonPop(col);
-                col = VShade(col, float3(cell, row), inside, _VoxSeed, kind > 6.5 && kind < 7.5 ? 0.07 : 0.12, far);
+
+                float bank = step(0.5, i.extra.y), ramp = i.extra.x;
+                // neighbouring terraces differ by a breath of light, so the layers read even on plain ground
+                col *= 1.0 + (i.level - 0.5) * 0.045 * (1.0 - bank);
+                // the banks between terraces: a shade deeper, with a light lip along the top like the cut edge of a sheet
+                float dist = length(_WorldSpaceCameraPos - i.positionWS);
+                float lip = smoothstep(0.78, 0.86, ramp) * saturate(1.5 - dist / 500.0);
+                col *= lerp(1.0, lerp(0.8, 1.16, lip), bank);
 
                 float3 n = normalize(i.normalWS);
                 Light sun = GetMainLight(TransformWorldToShadowCoord(i.positionWS));
                 half3 sky = SampleSH(n);
                 half shadow = ToonShadow(sun.shadowAttenuation, i.positionWS);
-                col = ToonLight(col, dot(n, sun.direction), shadow, sun.color, sky, 1.0);
+                // banks take the light of the flat ground, not of their own steep face: no dark stripes on shaded slopes
+                float3 nl = normalize(lerp(n, float3(0, 1, 0), 0.65 * bank));
+                col = ToonLight(col, dot(nl, sun.direction), shadow, sun.color, sky, 1.0);
                 return half4(MixFog(col, i.fog), 1);
             }
             ENDHLSL

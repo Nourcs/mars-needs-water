@@ -92,34 +92,17 @@ namespace MarsNeedsWater.Earth
         /// <summary>The grid points at sea level (as Pos, without the elevation).</summary>
         public float[] VBase;
 
+        /// <summary>The terraced ground: the grid it is cut on (VF cells a side), the terrace height, the heights at its points, the water level at points in or beside water (NaN elsewhere), and which cells hold water.</summary>
+        public int VF; public float VS;
+        public float[] VE, VW;
+        public bool[] VWetCell;
+
         int Col(double u, double v)
         {
             int i = (int)Math.Floor(u * VN), j = (int)Math.Floor(v * VN);
             if (i < 0) i = 0; else if (i > VN - 1) i = VN - 1;
             if (j < 0) j = 0; else if (j > VN - 1) j = VN - 1;
             return j * VN + i;
-        }
-
-        /// <summary>Voxel squares: the top at u, v eased between the middles of the four columns round it, so wheels and feet climb steps as short ramps.</summary>
-        float Eased(double u, double v, bool water)
-        {
-            double gx = u * VN - 0.5, gy = v * VN - 0.5;
-            int i = (int)Math.Floor(gx), j = (int)Math.Floor(gy);
-            float fx = (float)(gx - i), fy = (float)(gy - j);
-            float sum = 0;
-            for (int k = 0; k < 4; k++)
-            {
-                int ci = i + (k & 1), cj = j + (k >> 1);
-                if (ci < 0) ci = 0; else if (ci > VN - 1) ci = VN - 1;
-                if (cj < 0) cj = 0; else if (cj > VN - 1) cj = VN - 1;
-                int c = cj * VN + ci;
-                float h = VTop[c] * VB;
-                if (water && VWat != null && VWat[c] != Voxel.Dry) h = VWat[c] * VB - Voxel.WaterDrop;
-                sum += h * ((k & 1) == 1 ? fx : 1f - fx) * ((k >> 1) == 1 ? fy : 1f - fy);
-            }
-            float x, y, z;
-            Interp(VBase, u, v, out x, out y, out z);
-            return y + sum;
         }
 
         /// <summary>
@@ -136,7 +119,7 @@ namespace MarsNeedsWater.Earth
         /// <summary>Point on the ground mesh itself (the sea floor or lake bed under water).</summary>
         public void Bed(double u, double v, out float x, out float y, out float z)
         {
-            if (VTop != null) { Interp(VBase, u, v, out x, out y, out z); y += VTop[Col(u, v)] * VB; return; }
+            if (VE != null) { Interp(VBase, u, v, out x, out y, out z); y += Voxel.Terrace(Voxel.Read(VE, VF, u, v), VS); return; }
             Interp(Pos, u, v, out x, out y, out z);
         }
 
@@ -157,14 +140,21 @@ namespace MarsNeedsWater.Earth
         public bool WaterAt(double u, double v, out float y)
         {
             y = 0;
-            if (VTop != null)
+            if (VE != null)
             {
-                if (VWat == null) return false;
-                short w = VWat[Col(u, v)];
-                if (w == Voxel.Dry) return false;
+                if (VW == null) return false;
+                int fi = (int)Math.Floor(u * VF), fj = (int)Math.Floor(v * VF);
+                if (fi < 0) fi = 0; else if (fi > VF - 1) fi = VF - 1;
+                if (fj < 0) fj = 0; else if (fj > VF - 1) fj = VF - 1;
+                if (!VWetCell[fj * VF + fi]) return false;
+                int k = fj * (VF + 1) + fi;
+                // the corners of a wet cell that stand on the bank carry the ground's own height (as the water mesh does)
+                float a = Lv(k), b = Lv(k + 1), c = Lv(k + VF + 1), d = Lv(k + VF + 2);
+                float fx = (float)(u * VF - fi), fy = (float)(v * VF - fj);
+                float w = fx + fy <= 1f ? a + fx * (b - a) + fy * (c - a) : d + (1f - fx) * (c - d) + (1f - fy) * (b - d);
                 float bx, bz;
                 Interp(VBase, u, v, out bx, out y, out bz);
-                y += w * VB - Voxel.WaterDrop;
+                y += w;
                 return true;
             }
             if (WPos == null) return false;
@@ -188,6 +178,8 @@ namespace MarsNeedsWater.Earth
             Interp(WPos, u, v, out x, out y, out z);
             return true;
         }
+
+        float Lv(int k) { return float.IsNaN(VW[k]) ? Voxel.Terrace(VE[k], VS) : VW[k] - Voxel.WaterDrop; }
 
         internal static void Interp(float[] Pos, double u, double v, out float x, out float y, out float z)
         {
@@ -244,7 +236,6 @@ namespace MarsNeedsWater.Earth
         /// <summary>Height (tile-local y) of the top under a tile-local x,z: the water surface where there is water.</summary>
         public float HeightAt(float lx, float lz)
         {
-            if (VTop != null) return Eased(lx / Size + 0.5, 0.5 - lz / Size, true);
             float x, y, z;
             Surface(lx / Size + 0.5, 0.5 - lz / Size, out x, out y, out z);
             return y;
@@ -253,7 +244,6 @@ namespace MarsNeedsWater.Earth
         /// <summary>Ground height (tile-local y) under a tile-local x,z, the sea floor or lake bed under water.</summary>
         public float BedAt(float lx, float lz)
         {
-            if (VTop != null) return Eased(lx / Size + 0.5, 0.5 - lz / Size, false);
             float x, y, z;
             Bed(lx / Size + 0.5, 0.5 - lz / Size, out x, out y, out z);
             return y;

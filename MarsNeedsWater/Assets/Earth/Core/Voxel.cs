@@ -4,13 +4,13 @@ using System.Collections.Generic;
 namespace MarsNeedsWater.Earth
 {
     /// <summary>
-    /// The voxel look (an experiment, branch voxel-style): the whole world built from cubes. Set On to false and
-    /// everything is built the smooth way again.
+    /// The layered look (an experiment, branch voxel-style): the world as a chunky hand-made model. Set On to false
+    /// and everything is built the smooth way again.
     ///
-    /// Each square is cut into VN x VN columns of blocks. A column's top is a whole number of blocks high; water
-    /// lies in columns whose bed is at least one block under the water level. Large flat runs of equal blocks are
-    /// drawn as one rectangle, and the shaders give every block its own shade from its place in the grid, so no
-    /// pattern ever repeats.
+    /// The ground is cut into flat terraces joined by short sloping banks, whose edges follow the land's contour
+    /// lines (see Terrace). Buildings are stacked blocks on a half-metre grid with framed, rounded windows; trees are
+    /// faceted shapes; bridges and landmarks are rebuilt in blocks. Nothing is tiled or repeated: every block, face
+    /// and tree takes its shade from its own place.
     /// </summary>
     public static class Voxel
     {
@@ -27,220 +27,369 @@ namespace MarsNeedsWater.Earth
         {
             float b = BlockFor(t.Z);
             int n = (int)Math.Round(t.Size / b / 4.0) * 4;
-            // steep country makes many more faces: use blocks twice the size there to keep squares light
             return Math.Max(64, Math.Min(1024, n));
         }
 
-        // ------------------------------------------------------------ terrain
+        // ------------------------------------------------------------ terrain: layered terraces
+
+        /// <summary>Height of one terrace (game metres) at a map zoom.</summary>
+        public static float StepFor(int z) { return z >= 14 ? 1f : z >= 12 ? 2f : z >= 10 ? 8f : 32f; }
+
+        /// <summary>The share of each terrace's height range that is its sloping bank (the rest lies flat).</summary>
+        public const float Bank = 0.16f;
 
         /// <summary>
-        /// Turn the square's smooth ground (t.Pos) and water (t.WPos, t.WCell) into block columns, and build the
-        /// ground and water meshes from them. elev: game metres above sea level at each grid point.
+        /// Our own take on stepped ground: not cubes but layers, like a relief model cut from stacked sheets. Smooth
+        /// height e becomes a flat terrace every 'step' metres, joined to the next by a short sloping bank. Because
+        /// it depends on the height alone, terrace edges follow the land's own contour lines in smooth curves.
+        /// </summary>
+        public static float Terrace(float e, float step)
+        {
+            float q = e / step, k = (float)Math.Floor(q), f = q - k;
+            float r = (f - (1f - Bank)) / Bank;
+            return (k + (r > 0 ? r : 0)) * step;
+        }
+
+        /// <summary>A number on a grid of n x n cells at u, v (0..1), read the way the ground mesh is cut (each cell in two triangles).</summary>
+        internal static float Read(float[] a, int n, double u, double v)
+        {
+            double gx = u * n, gy = v * n;
+            int i = (int)Math.Floor(gx), j = (int)Math.Floor(gy);
+            if (i < 0) i = 0; else if (i > n - 1) i = n - 1;
+            if (j < 0) j = 0; else if (j > n - 1) j = n - 1;
+            float fx = (float)(gx - i), fy = (float)(gy - j);
+            int k = j * (n + 1) + i;
+            float p = a[k], q = a[k + 1], r = a[k + n + 1], s = a[k + n + 2];
+            if (fx + fy <= 1f) return p + fx * (q - p) + fy * (r - p);
+            return s + (1f - fx) * (r - s) + (1f - fy) * (q - s);
+        }
+
+        /// <summary>
+        /// Turn the square's smooth ground (t.Pos) and water into terraces, and build the ground and water meshes.
+        /// elev: game metres above sea level at each grid point.
         /// </summary>
         public static void Terrain(TileResult t, float[] elev)
         {
             const int G = TileResult.Grid, GV = G + 1;
-            int N = ColumnsFor(t);
-            float B = BlockFor(t.Z);
-            // steep squares: fewer, bigger blocks
+            int F = t.Z == 14 ? G * 3 : G, FV = F + 1;
+            float S = StepFor(t.Z);
+            // very steep country: taller terraces, so a square never holds a great many
             double rise = 0;
             for (int j = 0; j < G; j++)
                 for (int i = 0; i < G; i++)
                     rise += Math.Abs(elev[j * GV + i + 1] - elev[j * GV + i]) + Math.Abs(elev[(j + 1) * GV + i] - elev[j * GV + i]);
-            double steps = rise / B * N / G;          // about how many block steps the square holds
-            while (steps > 260000 && N >= 256) { N /= 2; B *= 2; steps /= 4; }
+            while (rise / S > 30000) S *= 2;
 
             var bas = new float[GV * GV * 3];
             for (int k = 0; k < GV * GV; k++) { bas[k * 3] = t.Pos[k * 3]; bas[k * 3 + 1] = t.Pos[k * 3 + 1] - elev[k]; bas[k * 3 + 2] = t.Pos[k * 3 + 2]; }
 
-            var top = new short[N * N];
-            var wat = new short[N * N];
-            var lake = new bool[N * N];
+            // heights and water at the points of a finer grid
+            var E = new float[FV * FV];
+            var W = new float[FV * FV];
+            var wet = new bool[FV * FV];
             bool anyWater = false;
-            for (int j = 0; j < N; j++)
-                for (int i = 0; i < N; i++)
+            double off = 0.25 / F;
+            for (int j = 0; j <= F; j++)
+                for (int i = 0; i <= F; i++)
                 {
-                    double u = (i + 0.5) / N, v = (j + 0.5) / N;
+                    double u = (double)i / F, v = (double)j / F;
                     float x, y, z, bx, by, bz, wy;
                     t.Bed(u, v, out x, out y, out z);
                     TileResult.Interp(bas, u, v, out bx, out by, out bz);
-                    int q = (int)Math.Round((y - by) / B);
-                    int c = j * N + i;
-                    wat[c] = Dry;
-                    if (t.WaterAt(u, v, out wy) && wy > y + 0.02f)
+                    int k = j * FV + i;
+                    E[k] = y - by; W[k] = float.NaN;
+                    if (t.WPos == null) continue;
+                    // wet where the water stands over the bed here or right beside (narrow streams count too)
+                    int hits = 0; float level = 0;
+                    for (int q = 0; q < 5; q++)
                     {
-                        int wq = (int)Math.Round((wy - by) / B);
-                        if (q > wq - 1) q = wq - 1;
-                        wat[c] = (short)wq;
-                        lake[c] = t.LakeAt((float)((u - 0.5) * t.Size), (float)((0.5 - v) * t.Size));
-                        anyWater = true;
+                        double uu = u + (q == 1 ? off : q == 2 ? -off : 0), vv = v + (q == 3 ? off : q == 4 ? -off : 0);
+                        float gx, gy, gz;
+                        t.Bed(uu, vv, out gx, out gy, out gz);
+                        if (t.WaterAt(uu, vv, out wy) && wy > gy + 0.02f) { hits += q == 0 ? 2 : 1; level = Math.Max(level, wy - by); if (hits == 1 || q == 0) level = wy - by; }
                     }
-                    top[c] = (short)q;
+                    if (hits >= 2) { wet[k] = true; W[k] = level; anyWater = true; }
                 }
-            // dry land beside water never lies under the water level
+            // water lies a whole terrace under its banks: beds are pushed under the water's level, banks up to it
             if (anyWater)
             {
-                var up = new short[N * N];
+                var near = new float[FV * FV];
+                for (int k = 0; k < near.Length; k++) near[k] = float.NaN;
+                for (int j = 0; j <= F; j++)
+                    for (int i = 0; i <= F; i++)
+                    {
+                        int k = j * FV + i;
+                        if (wet[k]) continue;
+                        float best = float.NaN;
+                        for (int dj = -1; dj <= 1; dj++)
+                            for (int di = -1; di <= 1; di++)
+                            {
+                                int ni = i + di, nj = j + dj;
+                                if (ni < 0 || nj < 0 || ni > F || nj > F) continue;
+                                int nk = nj * FV + ni;
+                                if (wet[nk] && !(W[nk] <= best)) best = W[nk];
+                            }
+                        near[k] = best;
+                    }
+                for (int k = 0; k < E.Length; k++)
+                {
+                    if (wet[k])
+                    {
+                        float bank = (float)Math.Ceiling(W[k] / S - 1e-4) * S;
+                        if (E[k] > bank - S + 0.01f) E[k] = bank - S + 0.01f;
+                    }
+                    else if (!float.IsNaN(near[k]))
+                    {
+                        float bank = (float)Math.Ceiling(near[k] / S - 1e-4) * S;
+                        if (E[k] < bank + 0.01f) E[k] = bank + 0.01f;
+                        W[k] = near[k];          // so every corner of a wet cell knows the level
+                    }
+                }
+            }
+
+            t.VF = F; t.VS = S; t.VE = E; t.VBase = bas;
+            t.VW = anyWater ? W : null;
+            t.VWetCell = null;
+            if (anyWater)
+            {
+                t.VWetCell = new bool[F * F];
+                for (int j = 0; j < F; j++)
+                    for (int i = 0; i < F; i++)
+                    {
+                        int k = j * FV + i;
+                        t.VWetCell[j * F + i] = wet[k] || wet[k + 1] || wet[k + FV] || wet[k + FV + 1];
+                    }
+            }
+
+            // the column grid the buildings and trees stand on
+            if (t.Z == 14)
+            {
+                int N = ColumnsFor(t); float B = BlockFor(t.Z);
+                var top = new short[N * N];
+                short[] wat = anyWater ? new short[N * N] : null;
                 for (int j = 0; j < N; j++)
                     for (int i = 0; i < N; i++)
                     {
+                        double u = (i + 0.5) / N, v = (j + 0.5) / N;
+                        float g = Terrace(Read(E, F, u, v), S);
                         int c = j * N + i;
-                        short q = top[c];
-                        if (wat[c] == Dry)
-                        {
-                            if (i > 0 && wat[c - 1] != Dry && wat[c - 1] > q) q = wat[c - 1];
-                            if (i < N - 1 && wat[c + 1] != Dry && wat[c + 1] > q) q = wat[c + 1];
-                            if (j > 0 && wat[c - N] != Dry && wat[c - N] > q) q = wat[c - N];
-                            if (j < N - 1 && wat[c + N] != Dry && wat[c + N] > q) q = wat[c + N];
-                        }
-                        up[c] = q;
+                        top[c] = (short)Math.Round(g / B);
+                        if (wat == null) continue;
+                        wat[c] = Dry;
+                        int fi = Math.Min(F - 1, (int)(u * F)), fj = Math.Min(F - 1, (int)(v * F));
+                        if (!t.VWetCell[fj * F + fi]) continue;
+                        float w = Read(W, F, u, v) - WaterDrop;
+                        if (w > g) wat[c] = (short)Math.Round(w / B);
                     }
-                top = up;
+                t.VN = N; t.VB = B; t.VTop = top; t.VWat = wat;
             }
-
-            t.VN = N; t.VB = B; t.VTop = top; t.VWat = anyWater ? wat : null; t.VBase = bas;
-
-            // where each corner of the column grid lies (x, y at sea level, z)
-            int CV = N + 1;
-            var corner = new float[CV * CV * 3];
-            for (int j = 0; j <= N; j++)
-                for (int i = 0; i <= N; i++)
-                {
-                    float x, y, z;
-                    TileResult.Interp(bas, (double)i / N, (double)j / N, out x, out y, out z);
-                    int o = (j * CV + i) * 3;
-                    corner[o] = x; corner[o + 1] = y; corner[o + 2] = z;
-                }
+            else { t.VN = 0; t.VB = BlockFor(t.Z); t.VTop = new short[0]; t.VWat = null; }
 
             int P = t.Z == 14 ? 1 : 4;
             t.Patches = P;
             t.Ground = new MeshData[P * P];
             t.Water = anyWater ? new MeshData[P * P] : null;
-            int skirt = t.Z == 14 ? 8 : 4;
-            var seen = new bool[N * N];
-            int pc = N / P;
+            int pc = F / P;
+            var cut = new Cutter(t, bas, E, F, S);
             for (int pj = 0; pj < P; pj++)
                 for (int pi = 0; pi < P; pi++)
                 {
                     int i0 = pi * pc, i1 = i0 + pc, j0 = pj * pc, j1 = j0 + pc;
                     var m = new MeshData { X = new List<float>(), Y = new List<float>() };
-                    Tops(m, top, null, seen, N, B, corner, i0, i1, j0, j1, 0f, null);
-                    Sides(m, top, N, B, corner, i0, i1, j0, j1, skirt);
+                    cut.M = m;
+                    for (int j = j0; j < j1; j++)
+                    {
+                        for (int i = i0; i < i1; i++)
+                        {
+                            // a run of cells lying flat on one terrace is one rectangle (close up only: far squares follow the globe's curve)
+                            int run = 0;
+                            float lvl = 0;
+                            if (t.Z == 14) while (i + run < i1 && cut.Flat(i + run, j, out float l2) && (run == 0 || l2 == lvl)) { lvl = l2; run++; }
+                            if (run > 0) { cut.Rect(i, j, i + run, j + 1, lvl); i += run - 1; continue; }
+                            cut.Tri(i, j, i + 1, j, i, j + 1);
+                            cut.Tri(i + 1, j, i + 1, j + 1, i, j + 1);
+                        }
+                    }
+                    float deep = Math.Max(3f, S * 2.5f);
+                    for (int k = i0; k < i1; k++) { cut.Skirt(k, j0, k + 1, j0, 0, 1, deep); cut.Skirt(k, j1, k + 1, j1, 0, -1, deep); }
+                    for (int k = j0; k < j1; k++) { cut.Skirt(i0, k, i0, k + 1, -1, 0, deep); cut.Skirt(i1, k, i1, k + 1, 1, 0, deep); }
                     t.Ground[pj * P + pi] = m;
-                    if (anyWater)
-                    {
-                        var w = new MeshData();
-                        Tops(w, wat, top, seen, N, B, corner, i0, i1, j0, j1, -WaterDrop, lake);
-                        t.Water[pj * P + pi] = w.I.Count > 0 ? w : null;
-                    }
+                    if (!anyWater) continue;
+                    var w = new MeshData();
+                    var index = new Dictionary<int, int>();
+                    for (int j = j0; j < j1; j++)
+                        for (int i = i0; i < i1; i++)
+                        {
+                            if (!t.VWetCell[j * F + i]) continue;
+                            int a = WaterVert(t, w, index, bas, E, W, F, S, i, j), b = WaterVert(t, w, index, bas, E, W, F, S, i + 1, j);
+                            int c = WaterVert(t, w, index, bas, E, W, F, S, i, j + 1), d = WaterVert(t, w, index, bas, E, W, F, S, i + 1, j + 1);
+                            w.Tri(a, b, c, 0, 1, 0); w.Tri(b, d, c, 0, 1, 0);
+                        }
+                    t.Water[pj * P + pi] = w.I.Count > 0 ? w : null;
                 }
         }
 
-        static void Extra(MeshData m, float a, float b)
+        static int WaterVert(TileResult t, MeshData w, Dictionary<int, int> index, float[] bas, float[] E, float[] W, int F, float S, int i, int j)
         {
-            if (m.X == null) return;
-            m.X.Add(a); m.X.Add(b); m.X.Add(0); m.X.Add(0);
-            m.Y.Add(0); m.Y.Add(0); m.Y.Add(0); m.Y.Add(0);
+            int k = j * (F + 1) + i, vi;
+            if (index.TryGetValue(k, out vi)) return vi;
+            float x, y, z;
+            TileResult.Interp(bas, (double)i / F, (double)j / F, out x, out y, out z);
+            float level = float.IsNaN(W[k]) ? Terrace(E[k], S) : W[k] - WaterDrop;
+            bool lake = t.LakeAt(x, z);
+            vi = w.Add(x, y + level, z, 0, 1, 0, level - Terrace(E[k], S), lake ? 1f : 0f);
+            index[k] = vi;
+            return vi;
         }
 
-        /// <summary>
-        /// The flat tops of a patch, equal neighbours joined into rectangles. With 'bed' given this draws water
-        /// instead: only wet columns, joined when level, kind and depth (up to a few blocks) agree.
-        /// </summary>
-        static void Tops(MeshData m, short[] h, short[] bed, bool[] seen, int N, float B, float[] corner, int i0, int i1, int j0, int j1, float lift, bool[] lake)
+        /// <summary>Cuts the ground's triangles along the terrace lines and writes the pieces.</summary>
+        sealed class Cutter
         {
-            int CV = N + 1;
-            for (int j = j0; j < j1; j++) for (int i = i0; i < i1; i++) seen[j * N + i] = false;
-            for (int j = j0; j < j1; j++)
-                for (int i = i0; i < i1; i++)
-                {
-                    int c = j * N + i;
-                    if (seen[c]) continue;
-                    short q = h[c];
-                    if (bed != null && q == Dry) { seen[c] = true; continue; }
-                    int depth = bed != null ? Math.Min(q - bed[c], 8) : 0;
-                    bool lk = lake != null && lake[c];
-                    int w = 1;
-                    while (i + w < i1 && !seen[c + w] && h[c + w] == q && (bed == null || (Math.Min(q - bed[c + w], 8) == depth && lake[c + w] == lk))) w++;
-                    int hh = 1;
-                    for (; j + hh < j1; hh++)
-                    {
-                        int r = c + hh * N, k = 0;
-                        for (; k < w; k++) if (seen[r + k] || h[r + k] != q || (bed != null && (Math.Min(q - bed[r + k], 8) != depth || lake[r + k] != lk))) break;
-                        if (k < w) break;
-                    }
-                    for (int b = 0; b < hh; b++) for (int a = 0; a < w; a++) seen[c + b * N + a] = true;
-                    float y = q * B + lift;
-                    int v0 = -1;
-                    for (int k = 0; k < 4; k++)
-                    {
-                        int ci = i + (k % 2) * w, cj = j + (k / 2) * hh, o = (cj * CV + ci) * 3;
-                        float uu = bed != null ? depth * B + lift : (float)ci / N, vv = bed != null ? (lk ? 1f : 0f) : (float)cj / N;
-                        int vi = m.Add(corner[o], corner[o + 1] + y, corner[o + 2], 0, 1, 0, uu, vv);
-                        Extra(m, 0, 0);
-                        if (k == 0) v0 = vi;
-                    }
-                    m.Tri(v0, v0 + 1, v0 + 2, 0, 1, 0);
-                    m.Tri(v0 + 1, v0 + 3, v0 + 2, 0, 1, 0);
-                }
-        }
+            public MeshData M;
+            readonly TileResult t; readonly float[] bas, E; readonly int F; readonly float S;
+            // a piece being cut: grid place (i, j) and height of each corner
+            float[] pi = new float[16], pj = new float[16], pe = new float[16], qi = new float[16], qj = new float[16], qe = new float[16];
+            int pn;
 
-        /// <summary>The upright faces where a column stands above its neighbour, and a skirt round the patch.</summary>
-        static void Sides(MeshData m, short[] top, int N, float B, float[] corner, int i0, int i1, int j0, int j1, int skirt)
-        {
-            // dir 0: faces looking east or west, on the line between columns i-1 and i; dir 1: north or south, between rows j-1 and j
-            for (int dir = 0; dir < 2; dir++)
+            public Cutter(TileResult t, float[] bas, float[] E, int F, float S) { this.t = t; this.bas = bas; this.E = E; this.F = F; this.S = S; }
+
+            float At(int i, int j) { return E[j * (F + 1) + i]; }
+
+            /// <summary>True when the whole cell lies on the flat of one terrace.</summary>
+            public bool Flat(int i, int j, out float level)
             {
-                int a0 = dir == 0 ? i0 : j0, a1 = dir == 0 ? i1 : j1, b0 = dir == 0 ? j0 : i0, b1 = dir == 0 ? j1 : i1;
-                for (int a = a0; a <= a1; a++)
+                float a = At(i, j), b = At(i + 1, j), c = At(i, j + 1), d = At(i + 1, j + 1);
+                float lo = Math.Min(Math.Min(a, b), Math.Min(c, d)), hi = Math.Max(Math.Max(a, b), Math.Max(c, d));
+                float k = (float)Math.Floor(lo / S);
+                level = k * S;
+                return hi < (k + 1f - Bank) * S;
+            }
+
+            int Vert(float gi, float gj, float y, float nx, float ny, float nz, float ramp, float isRamp, float level)
+            {
+                float x, by, z;
+                TileResult.Interp(bas, gi / F, gj / F, out x, out by, out z);
+                int v = M.Add(x, by + y, z, nx, ny, nz, gi / F, gj / F);
+                M.X.Add(ramp); M.X.Add(isRamp); M.X.Add(level); M.X.Add(0);
+                M.Y.Add(0); M.Y.Add(0); M.Y.Add(0); M.Y.Add(0);
+                return v;
+            }
+
+            public void Rect(int i0, int j0, int i1, int j1, float level)
+            {
+                float par = Parity(level);
+                int a = Vert(i0, j0, level, 0, 1, 0, 0, 0, par), b = Vert(i1, j0, level, 0, 1, 0, 0, 0, par), c = Vert(i0, j1, level, 0, 1, 0, 0, 0, par), d = Vert(i1, j1, level, 0, 1, 0, 0, 0, par);
+                M.Tri(a, b, c, 0, 1, 0); M.Tri(b, d, c, 0, 1, 0);
+            }
+
+            float Parity(float level) { return Math.Abs((float)Math.Round(level / S)) % 2f; }
+
+            /// <summary>Keep the part of the piece where the height is at least lo (keepAbove) or at most hi.</summary>
+            void Clip(float bound, bool keepAbove)
+            {
+                int n = 0;
+                for (int a = 0; a < pn; a++)
                 {
-                    int runStart = -1, runHi = 0, runLo = 0, runSign = 0;
-                    for (int b = b0; b <= b1; b++)
+                    int b = (a + 1) % pn;
+                    bool ina = keepAbove ? pe[a] >= bound : pe[a] <= bound, inb = keepAbove ? pe[b] >= bound : pe[b] <= bound;
+                    if (ina) { qi[n] = pi[a]; qj[n] = pj[a]; qe[n] = pe[a]; n++; }
+                    if (ina != inb)
                     {
-                        int hi = 0, lo = 0, sign = 0;
-                        if (b < b1)
-                        {
-                            bool edge = a == a0 || a == a1;
-                            int here = a < a1 ? (dir == 0 ? top[b * N + a] : top[a * N + b]) : 0;
-                            int back = a > a0 ? (dir == 0 ? top[b * N + a - 1] : top[(a - 1) * N + b]) : 0;
-                            if (edge)
-                            {
-                                // the rim of the patch: a skirt facing outwards, deep enough to meet whatever lies beyond
-                                int own = a == a0 ? here : back;
-                                hi = own; lo = own - skirt; sign = a == a0 ? -1 : 1;
-                            }
-                            else if (back > here) { hi = back; lo = here; sign = 1; }
-                            else if (here > back) { hi = here; lo = back; sign = -1; }
-                        }
-                        if (sign != runSign || hi != runHi || lo != runLo)
-                        {
-                            if (runSign != 0) Side(m, N, B, corner, dir, a, runStart, b, runHi, runLo, runSign);
-                            runStart = b; runHi = hi; runLo = lo; runSign = sign;
-                        }
+                        float f = (bound - pe[a]) / (pe[b] - pe[a]);
+                        qi[n] = pi[a] + (pi[b] - pi[a]) * f; qj[n] = pj[a] + (pj[b] - pj[a]) * f; qe[n] = bound; n++;
                     }
+                }
+                float[] s;
+                s = pi; pi = qi; qi = s; s = pj; pj = qj; qj = s; s = pe; pe = qe; qe = s;
+                pn = n;
+            }
+
+            readonly float[] ti = new float[3], tj = new float[3], te = new float[3];
+
+            public void Tri(int ai, int aj, int bi, int bj, int ci, int cj)
+            {
+                ti[0] = ai; tj[0] = aj; te[0] = At(ai, aj); ti[1] = bi; tj[1] = bj; te[1] = At(bi, bj); ti[2] = ci; tj[2] = cj; te[2] = At(ci, cj);
+                float lo = Math.Min(te[0], Math.Min(te[1], te[2])), hi = Math.Max(te[0], Math.Max(te[1], te[2]));
+                int k0 = (int)Math.Floor(lo / S), k1 = (int)Math.Floor(hi / S);
+                if (k1 - k0 > 400) k1 = k0 + 400;
+                for (int k = k0; k <= k1; k++)
+                {
+                    float flatTop = (k + 1f - Bank) * S;
+                    // the flat of terrace k
+                    Load(); Clip(k * S, true); if (pn >= 3) Clip(flatTop, false);
+                    if (pn >= 3) Emit(k * S, false, flatTop);
+                    // and its bank up to the next
+                    Load(); Clip(flatTop, true); if (pn >= 3) Clip((k + 1) * S, false);
+                    if (pn >= 3) Emit(k * S, true, flatTop);
+                }
+            }
+
+            void Load() { pn = 3; for (int q = 0; q < 3; q++) { pi[q] = ti[q]; pj[q] = tj[q]; pe[q] = te[q]; } }
+
+            void Emit(float level, bool bank, float flatTop)
+            {
+                float par = Parity(level);
+                float nx = 0, ny = 1, nz = 0;
+                if (bank)
+                {
+                    // which way the bank faces: against the slope of the triangle's own heights
+                    float x0, y0, z0, x1, y1, z1, x2, y2, z2;
+                    TileResult.Interp(bas, ti[0] / F, tj[0] / F, out x0, out y0, out z0);
+                    TileResult.Interp(bas, ti[1] / F, tj[1] / F, out x1, out y1, out z1);
+                    TileResult.Interp(bas, ti[2] / F, tj[2] / F, out x2, out y2, out z2);
+                    float ux = x1 - x0, uz = z1 - z0, vx = x2 - x0, vz = z2 - z0, de1 = te[1] - te[0], de2 = te[2] - te[0];
+                    float det = ux * vz - uz * vx;
+                    if (Math.Abs(det) > 1e-9f)
+                    {
+                        float gx = (de1 * vz - de2 * uz) / det / Bank, gz = (ux * de2 - vx * de1) / det / Bank;     // the bank is 1 / Bank times as steep as the land
+                        float len = (float)Math.Sqrt(gx * gx + gz * gz + 1f);
+                        nx = -gx / len; ny = 1f / len; nz = -gz / len;
+                    }
+                }
+                int first = -1, prev = -1;
+                for (int q = 0; q < pn; q++)
+                {
+                    float r = bank ? Math.Max(0f, Math.Min(1f, (pe[q] - flatTop) / (Bank * S))) : 0f;
+                    int v = Vert(pi[q], pj[q], level + r * S, nx, ny, nz, r, bank ? 1 : 0, par);
+                    if (q == 0) first = v;
+                    else if (q >= 2) M.Tri(first, prev, v, nx, ny, nz);
+                    prev = v;
+                }
+            }
+
+            readonly List<float> cuts = new List<float>();
+
+            /// <summary>A curtain hanging from the ground's edge between two grid points, facing (ox, oz) in grid terms: hides hairline gaps to the neighbours.</summary>
+            public void Skirt(int ai, int aj, int bi, int bj, int ox, int oz, float deep)
+            {
+                float ea = At(ai, aj), eb = At(bi, bj);
+                cuts.Clear(); cuts.Add(0); cuts.Add(1);
+                if (ea != eb)
+                {
+                    float lo = Math.Min(ea, eb), hi = Math.Max(ea, eb);
+                    int k0 = (int)Math.Floor(lo / S), k1 = Math.Min(k0 + 400, (int)Math.Floor(hi / S));
+                    for (int k = k0; k <= k1 + 1; k++)
+                        for (int h = 0; h < 2; h++)
+                        {
+                            float bound = h == 0 ? k * S : (k + 1f - Bank) * S;
+                            if (bound > lo && bound < hi) cuts.Add((bound - ea) / (eb - ea));
+                        }
+                    cuts.Sort();
+                }
+                float nx = ox, nz = -oz;
+                for (int q = 0; q + 1 < cuts.Count; q++)
+                {
+                    float f0 = cuts[q], f1 = cuts[q + 1];
+                    float e0 = ea + (eb - ea) * f0, e1 = ea + (eb - ea) * f1;
+                    float y0 = Terrace(e0 + (e1 - e0) * 1e-4f, S), y1 = Terrace(e1 - (e1 - e0) * 1e-4f, S);
+                    float gi0 = ai + (bi - ai) * f0, gj0 = aj + (bj - aj) * f0, gi1 = ai + (bi - ai) * f1, gj1 = aj + (bj - aj) * f1;
+                    int a = Vert(gi0, gj0, y0, nx, 0, nz, 0.5f, 1, 0), b = Vert(gi1, gj1, y1, nx, 0, nz, 0.5f, 1, 0);
+                    int c = Vert(gi0, gj0, y0 - deep, nx, 0, nz, 0.5f, 1, 0), d = Vert(gi1, gj1, y1 - deep, nx, 0, nz, 0.5f, 1, 0);
+                    M.Tri(a, b, c, nx, 0, nz); M.Tri(b, d, c, nx, 0, nz);
                 }
             }
         }
 
-        static void Side(MeshData m, int N, float B, float[] corner, int dir, int a, int b0, int b1, int hi, int lo, int sign)
-        {
-            int CV = N + 1;
-            // sign +1: the face looks towards growing a (east for dir 0, south for dir 1)
-            float nx = dir == 0 ? sign : 0, nz = dir == 0 ? 0 : -sign;
-            int v0 = -1;
-            for (int k = 0; k < 4; k++)
-            {
-                int bb = k % 2 == 0 ? b0 : b1;
-                bool upper = k < 2;
-                int ci = dir == 0 ? a : bb, cj = dir == 0 ? bb : a, o = (cj * CV + ci) * 3;
-                int vi = m.Add(corner[o], corner[o + 1] + (upper ? hi : lo) * B, corner[o + 2], nx, 0, nz, (float)ci / N, (float)cj / N);
-                Extra(m, upper ? 0 : hi - lo, 1);
-                if (k == 0) v0 = vi;
-            }
-            m.Tri(v0, v0 + 1, v0 + 2, nx, 0, nz);
-            m.Tri(v0 + 1, v0 + 3, v0 + 2, nx, 0, nz);
-        }
-    
         // ------------------------------------------------------------ faces of the shared block shader (EarthVoxel.shader)
 
         /// <summary>
@@ -508,104 +657,121 @@ namespace MarsNeedsWater.Earth
             return ((uint)Math.Min(255f, r) << 16) | ((uint)Math.Min(255f, g) << 8) | (uint)Math.Min(255f, b);
         }
 
-        /// <summary>A box of blocks standing on the column grid: columns i0..i1, j0..j1 (end not included), heights h0..h1 in blocks.</summary>
-        static void Box(TileResult t, MeshData m, int i0, int j0, int i1, int j1, int h0, int h1, uint col, float kind, float seed, bool under)
+        /// <summary>
+        /// A faceted ring of faces between two levels: 'sides' flat faces round (x0, z0) with radius r0 at height y0,
+        /// up to (x1, z1) with radius r1 at y1 (a radius of nothing makes a point). Every face is one plain colour
+        /// with its own slight shade.
+        /// </summary>
+        static void Facets(MeshData m, float x0, float y0, float z0, float r0, float x1, float y1, float z1, float r1, int sides, float turn, uint col, float kind, float seed, bool lid, bool floor)
         {
-            Corner(t, i0, j0, h1, 0); Corner(t, i1, j0, h1, 1); Corner(t, i0, j1, h1, 2); Corner(t, i1, j1, h1, 3);
-            Quad(m, quad, 0, 1, 0, i0, j0, i1, j1, col, 0, kind, seed);
-            if (under)
+            float[] p = quad;
+            for (int k = 0; k < sides; k++)
             {
-                Corner(t, i0, j0, h0, 0); Corner(t, i1, j0, h0, 1); Corner(t, i0, j1, h0, 2); Corner(t, i1, j1, h0, 3);
-                Quad(m, quad, 0, -1, 0, i0, j0, i1, j1, col, 0, kind, seed + 1);
-            }
-            for (int side = 0; side < 4; side++)
-            {
-                int ia = side == 0 ? i0 : side == 1 ? i1 : side == 2 ? i0 : i0, ja = side == 0 ? j0 : side == 1 ? j0 : side == 2 ? j1 : j0;
-                int ib = side == 0 ? i1 : side == 1 ? i1 : side == 2 ? i1 : i0, jb = side == 0 ? j0 : side == 1 ? j1 : side == 2 ? j1 : j1;
-                float nx = side == 1 ? 1 : side == 3 ? -1 : 0, nz = side == 0 ? 1 : side == 2 ? -1 : 0;     // row j0 is the north side (+z)
-                Corner(t, ia, ja, h1, 0); Corner(t, ib, jb, h1, 1); Corner(t, ia, ja, h0, 2); Corner(t, ib, jb, h0, 3);
-                bool alongI = side == 0 || side == 2;
-                Quad(m, quad, nx, 0, nz, alongI ? ia : ja, h1, alongI ? ib : jb, h0, col, 0, kind, seed + 2 + side);
+                double a0 = turn + k * 2 * Math.PI / sides, a1 = turn + (k + 1) * 2 * Math.PI / sides;
+                float c0 = (float)Math.Cos(a0), s0 = (float)Math.Sin(a0), c1 = (float)Math.Cos(a1), s1 = (float)Math.Sin(a1);
+                p[0] = x1 + c0 * r1; p[1] = y1; p[2] = z1 + s0 * r1; p[3] = x1 + c1 * r1; p[4] = y1; p[5] = z1 + s1 * r1;
+                p[6] = x0 + c0 * r0; p[7] = y0; p[8] = z0 + s0 * r0; p[9] = x0 + c1 * r0; p[10] = y0; p[11] = z0 + s1 * r0;
+                // which way the face looks: outwards, tipped by its slope
+                float mx = (c0 + c1) * 0.5f, mz = (s0 + s1) * 0.5f, ml = (float)Math.Sqrt(mx * mx + mz * mz);
+                mx /= ml; mz /= ml;
+                float run = (r0 - r1) * ml + (x0 - x1) * mx + (z0 - z1) * mz, riseY = y1 - y0;
+                float nl = (float)Math.Sqrt(riseY * riseY + run * run);
+                float nx = nl > 1e-6f ? mx * riseY / nl : 0, ny = nl > 1e-6f ? run / nl : 1, nz = nl > 1e-6f ? mz * riseY / nl : 0;
+                Quad(m, p, nx, ny, nz, k, 0, k, 0, col, 0, kind, seed + k * 1.37f);
+                if (lid && r1 > 1e-4f)
+                {
+                    p[0] = x1; p[1] = y1; p[2] = z1; p[3] = x1 + c0 * r1; p[4] = y1; p[5] = z1 + s0 * r1;
+                    p[6] = x1 + c1 * r1; p[7] = y1; p[8] = z1 + s1 * r1; p[9] = p[6]; p[10] = p[7]; p[11] = p[8];
+                    Quad(m, p, 0, 1, 0, 0, 0, 0, 0, col, 0, kind, seed + 31f);
+                }
+                if (floor && r0 > 1e-4f)
+                {
+                    p[0] = x0; p[1] = y0; p[2] = z0; p[3] = x0 + c0 * r0; p[4] = y0; p[5] = z0 + s0 * r0;
+                    p[6] = x0 + c1 * r0; p[7] = y0; p[8] = z0 + s1 * r0; p[9] = p[6]; p[10] = p[7]; p[11] = p[8];
+                    Quad(m, p, 0, -1, 0, 0, 0, 0, 0, col, 0, kind, seed + 37f);
+                }
             }
         }
 
-        /// <summary>Every tree of the square as a trunk of blocks with a crown of leaf blocks, shaped by its kind.</summary>
+        static float Rnd(ref uint s) { return (Next(ref s) % 10000u) / 10000f; }
+
+        /// <summary>
+        /// Every tree of the square as a chunky faceted shape, by its kind: a cut-gem crown on a trunk, tiers of cones
+        /// for firs, a slim spindle for cypress, a parasol for palms. Each tree has its own turn, lean, size and green.
+        /// </summary>
         public static void Trees(TileResult t)
         {
             var m = new MeshData { X = new List<float>(), Y = new List<float>() };
             t.Trees = m;
             if (t.TreeSpots == null) return;
-            int N = t.VN; float B = t.VB;
             foreach (TreeSpot sp in t.TreeSpots)
             {
-                int i = (int)Math.Floor((sp.X / t.Size + 0.5) * N), j = (int)Math.Floor((0.5 - sp.Z / t.Size) * N);
-                if (i < 1 || j < 1 || i >= N - 1 || j >= N - 1) continue;
-                int c = j * N + i;
-                if (t.VWat != null && t.VWat[c] != Dry) continue;
-                int g = t.VTop[c];
-                uint s = (uint)(i * 73856093) ^ (uint)(j * 19349663) ^ (uint)(sp.Rand * 65535f) * 83492791u; if (s == 0) s = 1;
-                Next(ref s);
-                int H = Math.Max(3, (int)Math.Round(sp.Height / B));
+                double u = sp.X / t.Size + 0.5, v = 0.5 - sp.Z / t.Size;
+                if (u < 0 || v < 0 || u > 1 || v > 1) continue;
+                float x, g, z, wy;
+                t.Bed(u, v, out x, out g, out z);
+                if (t.WaterAt(u, v, out wy) && wy > g) continue;
+                uint s = (uint)(sp.X * 913f + 400000f) * 73856093u ^ (uint)(sp.Z * 771f + 400000f) * 19349663u ^ (uint)(sp.Rand * 65535f) * 83492791u; if (s == 0) s = 1;
+                Next(ref s); Next(ref s);
+                float H = Math.Max(1.2f, sp.Height);
                 float seed = (s % 9973u) * 0.1f;
-                int kindOf = sp.Species;
-                uint leaf = Tinted(LeafCol[kindOf % LeafCol.Length], sp.Tint, 0.9f + 0.25f * (Next(ref s) % 100) / 100f);
-                uint bark = BarkCol[kindOf % BarkCol.Length];
+                int kind = sp.Species;
+                uint leaf = Tinted(LeafCol[kind % LeafCol.Length], sp.Tint, 0.9f + 0.25f * Rnd(ref s));
+                uint bark = BarkCol[kind % BarkCol.Length];
                 float wide = Math.Max(0.6f, Math.Min(1.5f, sp.Width));
-                if (kindOf == TreeSpecies.Scrub)
+                float turn = Rnd(ref s) * 6.2832f;
+                g -= 0.15f;       // the foot goes a little into the ground, so it stands firm on a bank
+                if (kind == TreeSpecies.Scrub)
                 {
-                    int r = H >= 4 ? 1 : 0, hh = Math.Max(1, Math.Min(3, H - 1));
-                    Box(t, m, i - r, j - r, i + r + 1, j + r + 1, g, g + hh, leaf, 2, seed, false);
-                    if (r > 0) Box(t, m, i, j, i + 1, j + 1, g + hh, g + hh + 1, leaf, 2, seed + 9, false);
+                    float R = H * 0.42f * wide;
+                    Facets(m, x, g, z, R * 0.7f, x, g + H * 0.35f, z, R, 6, turn, leaf, 2, seed, false, false);
+                    Facets(m, x, g + H * 0.35f, z, R, x + (Rnd(ref s) - 0.5f) * R * 0.4f, g + H * 0.75f, z + (Rnd(ref s) - 0.5f) * R * 0.4f, R * 0.4f, 6, turn, leaf, 2, seed + 50, true, false);
                 }
-                else if (kindOf == TreeSpecies.Spruce || kindOf == TreeSpecies.Fir || kindOf == TreeSpecies.Cypress)
+                else if (kind == TreeSpecies.Spruce || kind == TreeSpecies.Fir)
                 {
-                    bool thin = kindOf == TreeSpecies.Cypress;
-                    int bare = thin ? 1 : Math.Max(1, H / 6);
-                    Box(t, m, i, j, i + 1, j + 1, g, g + bare, bark, 0, seed, false);
-                    int r = thin ? 1 : Math.Max(1, Math.Min(4, (int)Math.Round(H * 0.2f * wide)));
-                    int y = g + bare, topY = g + H;
-                    int tiers = r + 1;
-                    for (int k = 0; k < tiers && y < topY; k++)
+                    float R = Math.Min(2.6f, H * 0.2f * wide), bare = H * 0.1f;
+                    Facets(m, x, g, z, H * 0.035f, x, g + bare + 0.3f, z, H * 0.03f, 5, turn, bark, 0, seed, false, false);
+                    int tiers = H > 5 ? 3 : 2;
+                    float y = g + bare, span = (H - bare) / tiers;
+                    for (int k = 0; k < tiers; k++)
                     {
-                        int rr = r - k;
-                        int hh = k == tiers - 1 ? topY - y : Math.Max(1, (topY - y) / (tiers - k) + (thin && k == 0 ? (topY - y) / 2 : 0));
-                        Box(t, m, i - rr, j - rr, i + rr + 1, j + rr + 1, y, y + hh, leaf, 2, seed + k * 13, true);
-                        y += hh;
+                        float r = R * (1f - 0.27f * k), top = k == tiers - 1 ? 0f : r * 0.42f;
+                        Facets(m, x, y, z, r, x, y + span * (k == tiers - 1 ? 1f : 1.25f), z, top, 6, turn + k * 0.5f, leaf, 2, seed + k * 60, false, true);
+                        y += span;
                     }
                 }
-                else if (kindOf == TreeSpecies.Palm || kindOf == TreeSpecies.DatePalm)
+                else if (kind == TreeSpecies.Cypress)
                 {
-                    int th = H - 1;
-                    Box(t, m, i, j, i + 1, j + 1, g, g + th, bark, 0, seed, false);
-                    int arm = Math.Max(2, Math.Min(4, (int)Math.Round(H * 0.28f * wide)));
-                    int y = g + th;
-                    Box(t, m, i - arm, j, i + arm + 1, j + 1, y, y + 1, leaf, 2, seed + 3, true);
-                    Box(t, m, i, j - arm, i + 1, j + arm + 1, y, y + 1, leaf, 2, seed + 5, true);
-                    Box(t, m, i - 1, j - 1, i + 2, j + 2, y, y + 1, leaf, 2, seed + 7, true);
-                    // the tips hang down
-                    Box(t, m, i - arm, j, i - arm + 1, j + 1, y - 1, y, leaf, 2, seed + 11, true);
-                    Box(t, m, i + arm, j, i + arm + 1, j + 1, y - 1, y, leaf, 2, seed + 12, true);
-                    Box(t, m, i, j - arm, i + 1, j - arm + 1, y - 1, y, leaf, 2, seed + 13, true);
-                    Box(t, m, i, j + arm, i + 1, j + arm + 1, y - 1, y, leaf, 2, seed + 14, true);
+                    float R = Math.Max(0.3f, H * 0.085f * wide);
+                    Facets(m, x, g, z, H * 0.03f, x, g + H * 0.1f, z, H * 0.03f, 5, turn, bark, 0, seed, false, false);
+                    Facets(m, x, g + H * 0.07f, z, R * 0.55f, x, g + H * 0.35f, z, R, 6, turn, leaf, 2, seed + 10, false, true);
+                    Facets(m, x, g + H * 0.35f, z, R, x, g + H * 0.75f, z, R * 0.7f, 6, turn, leaf, 2, seed + 70, false, false);
+                    Facets(m, x, g + H * 0.75f, z, R * 0.7f, x, g + H, z, 0, 6, turn, leaf, 2, seed + 130, false, false);
+                }
+                else if (kind == TreeSpecies.Palm || kind == TreeSpecies.DatePalm)
+                {
+                    float lx = (Rnd(ref s) - 0.5f) * H * 0.18f, lz = (Rnd(ref s) - 0.5f) * H * 0.18f;      // palms lean
+                    Facets(m, x, g, z, H * 0.035f, x + lx, g + H * 0.9f, z + lz, H * 0.025f, 5, turn, bark, 0, seed, false, false);
+                    float R = Math.Min(2.2f, H * 0.3f * wide);
+                    Facets(m, x + lx, g + H * 0.8f, z + lz, R, x + lx, g + H, z + lz, R * 0.12f, 8, turn, leaf, 2, seed + 10, true, true);
                 }
                 else
                 {
-                    // a broad crown on a trunk; umbrella shapes (stone pine, acacia) carry it high and flat
-                    bool flat = kindOf == TreeSpecies.StonePine || kindOf == TreeSpecies.Acacia;
-                    bool tall = kindOf == TreeSpecies.Eucalyptus || kindOf == TreeSpecies.Birch || kindOf == TreeSpecies.Pine;
-                    int th = Math.Max(1, (int)Math.Round(H * (flat ? 0.62f : tall ? 0.5f : 0.38f)));
-                    int r = Math.Max(1, Math.Min(5, (int)Math.Round(H * (flat ? 0.36f : tall ? 0.2f : 0.3f) * wide)));
-                    int ch = Math.Max(1, H - th - (r > 1 ? 1 : 0));
-                    if (flat) ch = Math.Max(1, Math.Min(ch, 2));
-                    Box(t, m, i, j, i + 1, j + 1, g, g + th, bark, 0, seed, false);
-                    int ox = r > 1 ? (int)(Next(ref s) % 3) - 1 : 0, oz = r > 1 ? (int)(Next(ref s) % 3) - 1 : 0;
-                    Box(t, m, i - r, j - r, i + r + 1, j + r + 1, g + th, g + th + ch, leaf, 2, seed + 20, true);
-                    if (r > 1)
-                    {
-                        // a smaller cap above and a lip below round it off, set a block off-centre so no two trees match
-                        Box(t, m, i - r + 1 + ox, j - r + 1 + oz, i + r + ox, j + r + oz, g + th + ch, g + th + ch + 1, leaf, 2, seed + 30, false);
-                        if (!flat && th > 2) Box(t, m, i - r + 1 - ox, j - r + 1 - oz, i + r - ox, j + r - oz, g + th - 1, g + th, leaf, 2, seed + 40, true);
-                    }
+                    // a crown like a cut gem on a trunk; umbrella kinds (stone pine, acacia) carry it high and flat
+                    bool flat = kind == TreeSpecies.StonePine || kind == TreeSpecies.Acacia;
+                    bool tall = kind == TreeSpecies.Eucalyptus || kind == TreeSpecies.Birch || kind == TreeSpecies.Pine;
+                    float th = H * (flat ? 0.62f : tall ? 0.48f : 0.34f);
+                    float R = Math.Min(3.2f, H * (flat ? 0.42f : tall ? 0.21f : 0.33f) * wide);
+                    float ch = H - th;
+                    int sides = 6 + (int)(Next(ref s) % 3);
+                    float lx = (Rnd(ref s) - 0.5f) * R * 0.5f, lz = (Rnd(ref s) - 0.5f) * R * 0.5f;       // the crown sits a little off the trunk
+                    float cx = x + lx * 0.5f, cz = z + lz * 0.5f;
+                    Facets(m, x, g, z, H * 0.045f, cx, g + th + ch * 0.2f, cz, H * 0.03f, 5, turn, bark, 0, seed, false, false);
+                    float y0 = g + th - ch * 0.08f, y1 = g + th + ch * (flat ? 0.3f : 0.34f), y2 = g + th + ch * (flat ? 0.6f : 0.72f), y3 = g + H;
+                    float r1 = R * (0.92f + 0.16f * Rnd(ref s)), r2 = R * (flat ? 0.9f : 0.74f) * (0.9f + 0.2f * Rnd(ref s));
+                    Facets(m, cx, y0, cz, R * (flat ? 0.45f : 0.5f), cx, y1, cz, r1, sides, turn, leaf, 2, seed + 10, false, true);
+                    Facets(m, cx, y1, cz, r1, cx + lx * 0.5f, y2, cz + lz * 0.5f, r2, sides, turn, leaf, 2, seed + 70, false, false);
+                    Facets(m, cx + lx * 0.5f, y2, cz + lz * 0.5f, r2, x + lx, y3, z + lz, r2 * (flat ? 0.5f : 0.36f), sides, turn, leaf, 2, seed + 130, true, false);
                 }
             }
         }

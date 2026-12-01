@@ -160,17 +160,8 @@ Shader "MarsNeedsWater/EarthWater"
             {
                 float3 pos = i.positionWS;
                 float2 tileUV = i.tileUV;
-                // the voxel look: the surface is read at the middle of little squares, four across each block, so
-                // waves, foam and sparkles all come out as pixels
+                // the layered look: the water fills its basin to the banks, whatever the map's own outline says
                 float vox = step(0.5, _VoxN);
-                if (vox > 0.5)
-                {
-                    float vn = _VoxN * 4.0;
-                    float2 q = (floor(tileUV * vn) + 0.5) / vn;
-                    float2 d = (q - tileUV) * max(_TileSize, 1.0);
-                    pos.x += d.x; pos.z -= d.y;
-                    tileUV = q;
-                }
                 float depthHere = i.data.x, lake = saturate(i.data.y), stream = saturate(i.data.y - 1);
                 float3 toCam = _WorldSpaceCameraPos - pos;
                 float dist = length(toCam);
@@ -183,7 +174,6 @@ Shader "MarsNeedsWater/EarthWater"
                 float msize = max(_TileSize, 1.0);
                 float2 wob = (float2(Noise(p / 6.0 + 4.1), Noise(p / 6.0 - 9.3)) - 0.5) * 2.4
                            + (float2(Noise(p / 1.7 + 1.3), Noise(p / 1.7 - 5.1)) - 0.5) * 0.7;
-                wob *= 1.0 - vox;
                 float2 shoreUV = tileUV + float2(wob.x, -wob.y) / msize;
                 float edgeField = 0.5 * SAMPLE_TEXTURE2D_BIAS(_WaterMask, sampler_WaterMask, shoreUV, 0.6).r
                                 + 0.5 * SAMPLE_TEXTURE2D_BIAS(_WaterMask, sampler_WaterMask, shoreUV, 1.6).r;
@@ -192,7 +182,7 @@ Shader "MarsNeedsWater/EarthWater"
                 float swash = (sin(swashPhase) * 0.5 + 0.5) * (1 - 0.7 * lake) * (1 - stream) * saturate(1.5 - dist / 400.0);
                 float waterline = 0.5 + 0.2 * swash;                 // higher = the water has drawn back
                 float onMap = smoothstep(waterline - 0.05, waterline + 0.05, edgeField);
-                onMap = lerp(onMap, 1.0, vox);          // blocks of water are whole
+                onMap = lerp(onMap, 1.0, vox);
                 // ---- the surface's slope: swell, finer ripples, rings
                 float2 swellSlope;
                 float calm = Calm(depthHere, i.data.y);
@@ -328,7 +318,7 @@ Shader "MarsNeedsWater/EarthWater"
                 // soft edge where the surface meets the bank (the bank is above water past this line)
                 // where the water stops: the map's own outline, or (on wide water) wherever the surface is above the ground
                 // where the water stops: the map's own outline (smooth, not the zigzag of the height grid)
-                half alpha = onMap * lerp(saturate(through / 0.03), 1.0, vox);
+                half alpha = onMap * saturate(through / 0.03);
                 if (!front) alpha = 1;
 
                 colour = MixFog(colour, i.fog);

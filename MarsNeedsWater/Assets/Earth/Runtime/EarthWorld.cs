@@ -368,7 +368,7 @@ namespace MarsNeedsWater.Earth
             t.Material = new Material(groundBase);
             t.Material.mainTexture = t.Texture;
             if (t.Material.HasProperty("_BaseMap")) t.Material.SetTexture("_BaseMap", t.Texture);
-            if (d.VTop != null)
+            if (d.VE != null)
             {
                 t.Material.SetFloat("_VoxN", d.VN);
                 t.Material.SetFloat("_VoxSeed", (d.X * 31 + d.Y * 17 + d.Z * 7) % 1000);
@@ -393,7 +393,7 @@ namespace MarsNeedsWater.Earth
                 waterBlock.Clear();
                 waterBlock.SetTexture("_WaterMask", t.WaterMask);
                 waterBlock.SetFloat("_TileSize", d.Size);
-                waterBlock.SetFloat("_VoxN", d.VTop != null ? d.VN : 0);
+                waterBlock.SetFloat("_VoxN", d.VE != null ? 1 : 0);
             }
             if (p.Water != null)
                 for (int i = 0; i < p.Water.Length && i < t.Patches.Length; i++)

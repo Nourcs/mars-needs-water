@@ -6,8 +6,8 @@ using UnityEngine.Rendering;
 namespace MarsNeedsWater.Earth
 {
     /// <summary>
-    /// The voxel look's helpers on the Unity side: turn block faces (Core/Voxel.cs) into a Unity mesh, rebuild an
-    /// existing mesh out of small blocks (the jeep), and the player's blocky figure.
+    /// The layered look's helpers on the Unity side: turn block faces (Core/Voxel.cs) into a Unity mesh, rebuild an
+    /// existing mesh out of small blocks, and the player's chunky figure.
     /// </summary>
     public static class VoxelMesh
     {
@@ -71,28 +71,35 @@ namespace MarsNeedsWater.Earth
         }
 
         /// <summary>
-        /// The player as a figure of blocks, 'height' tall with its middle at the origin, facing +z: boots, legs,
-        /// an orange suit, a pack on the back and a white helmet with a dark visor.
+        /// The player as a chunky little figure, 'height' tall with its middle at the origin, facing +z: a big
+        /// round-eyed helmet, a short orange suit, stubby legs and a water tank on the back.
         /// </summary>
         public static Mesh Figure(float height)
         {
             float px = height / 32f;
             var m = new MeshData { X = new List<float>(), Y = new List<float>() };
-            const uint suit = 0xe6733a, suitDark = 0xb8562a, leg = 0x39424e, boot = 0x23272e, glove = 0xe9e4d8, helmet = 0xf2efe8, visor = 0x24384e, pack = 0x8d949c, strap = 0x4a515a;
+            const uint suit = 0xe6733a, suitDark = 0xc25a26, boot = 0x2b3038, glove = 0xf0ebe0, helmet = 0xf4f1ea, rim = 0xd9d4c8, visor = 0x1f3550, shine = 0x7fb2d9,
+                tank = 0x3f9bd1, tankCap = 0xe8e4da, strap = 0x4a515a;
             float y = -16f;
-            // legs and boots
-            Box(m, px, -4, y, -2, -0.2f, y + 3, 2.6f, boot, 1); Box(m, px, 0.2f, y, -2, 4, y + 3, 2.6f, boot, 2);
-            Box(m, px, -4, y + 3, -2, -0.2f, y + 12, 2, leg, 3); Box(m, px, 0.2f, y + 3, -2, 4, y + 12, 2, leg, 4);
-            // body, belt, arms, gloves
-            Box(m, px, -4, y + 12, -2, 4, y + 24, 2, suit, 5);
-            Box(m, px, -4.2f, y + 12, -2.2f, 4.2f, y + 14, 2.2f, strap, 6);
-            Box(m, px, -7.6f, y + 14, -2, -4, y + 24, 2, suitDark, 7); Box(m, px, 4, y + 14, -2, 7.6f, y + 24, 2, suitDark, 8);
-            Box(m, px, -7.6f, y + 11, -2, -4, y + 14, 2, glove, 9); Box(m, px, 4, y + 11, -2, 7.6f, y + 14, 2, glove, 10);
-            // the pack on the back
-            Box(m, px, -3, y + 14, -5, 3, y + 23, -2, pack, 11);
-            // helmet and visor
-            Box(m, px, -4, y + 24, -4, 4, y + 32, 4, helmet, 12);
-            Box(m, px, -3, y + 26, 3.6f, 3, y + 30, 4.4f, visor, 13);
+            // stubby legs and big boots
+            Box(m, px, -5, y, -3, -0.6f, y + 3, 4, boot, 1); Box(m, px, 0.6f, y, -3, 5, y + 3, 4, boot, 2);
+            Box(m, px, -4.4f, y + 3, -2.4f, -0.8f, y + 8, 2.4f, suitDark, 3); Box(m, px, 0.8f, y + 3, -2.4f, 4.4f, y + 8, 2.4f, suitDark, 4);
+            // a short round body, belt, arms held a little out, mittens
+            Box(m, px, -5.5f, y + 8, -3.5f, 5.5f, y + 17, 3.5f, suit, 5);
+            Box(m, px, -4.5f, y + 17, -3, 4.5f, y + 19, 3, suit, 6);
+            Box(m, px, -5.8f, y + 8, -3.8f, 5.8f, y + 10, 3.8f, strap, 7);
+            Box(m, px, -8.5f, y + 11, -2, -5.5f, y + 17.5f, 2, suitDark, 8); Box(m, px, 5.5f, y + 11, -2, 8.5f, y + 17.5f, 2, suitDark, 9);
+            Box(m, px, -9, y + 8.5f, -2.3f, -5.6f, y + 11, 2.3f, glove, 10); Box(m, px, 5.6f, y + 8.5f, -2.3f, 9, y + 11, 2.3f, glove, 11);
+            // the water tank on the back
+            Box(m, px, -3.5f, y + 9, -7.5f, 3.5f, y + 18, -3.5f, tank, 12);
+            Box(m, px, -2, y + 18, -6.5f, 2, y + 19.5f, -4.5f, tankCap, 13);
+            // a big helmet, stepped at the corners so it reads round, with a wide visor
+            Box(m, px, -6, y + 19, -5, 6, y + 31, 5, helmet, 14);
+            Box(m, px, -7, y + 21, -4, 7, y + 29, 4, helmet, 15);
+            Box(m, px, -5, y + 20, -6, 5, y + 30, 6, helmet, 16);
+            Box(m, px, -4.5f, y + 31, -3.5f, 4.5f, y + 32, 3.5f, rim, 17);
+            Box(m, px, -4.2f, y + 22, 5.6f, 4.2f, y + 28, 6.5f, visor, 18);
+            Box(m, px, -3.2f, y + 26, 6.3f, -1.2f, y + 27.2f, 6.7f, shine, 19);
             return ToMesh(m, "Player (blocks)");
         }
     }

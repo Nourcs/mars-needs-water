@@ -70,7 +70,7 @@ namespace MarsNeedsWater.Earth
                 body.transform.SetParent(transform, false);
                 body.AddComponent<MeshFilter>().sharedMesh = VoxelMesh.Figure(HalfHeight * 2f);
                 body.AddComponent<MeshRenderer>().sharedMaterial = EarthWorld.VoxelMaterial();
-                cc.stepOffset = 0.56f;
+                cc.slopeLimit = 80f;        // the banks between terraces are short and steep: walk straight up them
             }
             else body = Shape(PrimitiveType.Capsule, transform, Vector3.zero, new Vector3(0.6f, HalfHeight, 0.6f), new Color(0.90f, 0.45f, 0.20f));
             jeep = Jeep.Build();
