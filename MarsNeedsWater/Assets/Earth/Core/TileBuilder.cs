@@ -494,7 +494,12 @@ namespace MarsNeedsWater.Earth
                 if (Voxel.On) t.Roads = null;      // voxel look: streets are blocks of the ground itself
                 if (seg != null) Bridges.Build(t, src, roads, seg.Extent, (u, v) => { byte mk = ras.MaskAt(Math.Min(0.9995, Math.Max(0.0005, u)), Math.Min(0.9995, Math.Max(0.0005, v))); return mk == Raster.Ocean || mk == Raster.Water; });
                 BuildTrees(t, ras, baseLayers, zb);
-                if (Voxel.On) Voxel.Trees(t);
+                if (Voxel.On)
+                {
+                    Voxel.Trees(t);
+                    float bh = t.Size / t.VN;
+                    t.Bridges = Voxel.FromPalette(t.Bridges, Style.Palette, bh, t.VB, bh, 5f);
+                }
             }
             return t;
         }

@@ -1,5 +1,6 @@
-// The ground of the layered look (Core/Voxel.cs): flat terraces joined by rounded banks, like a relief model
-// worn soft. Colours come clean from the square's ground picture; the banks are a touch deeper. uv1: x = 0 at the foot of a bank to 1 at its top, y = 1 on banks, z = odd or even terrace.
+// The ground of the layered look (Core/Voxel.cs): flat terraces joined by short sloping banks, like a relief model
+// cut from stacked sheets. Colours come clean from the square's ground picture; the banks are a shade deeper with a
+// light lip. uv1: x = 0 at the foot of a bank to 1 at its top, y = 1 on banks, z = odd or even terrace.
 Shader "MarsNeedsWater/EarthVoxelGround"
 {
     Properties
@@ -65,21 +66,26 @@ Shader "MarsNeedsWater/EarthVoxelGround"
 
             half4 frag(Varyings i) : SV_Target
             {
-                half3 col = SAMPLE_TEXTURE2D(_BaseMap, sampler_LinearClamp, i.uv).rgb;
+                // the ground picture, read through a small soft brush: its little squares would show as saw teeth along paths
+                float2 px = _BaseMap_TexelSize.xy * 0.6;
+                half3 col = (SAMPLE_TEXTURE2D(_BaseMap, sampler_LinearClamp, i.uv + float2(px.x, px.y)).rgb + SAMPLE_TEXTURE2D(_BaseMap, sampler_LinearClamp, i.uv + float2(-px.x, px.y)).rgb
+                           + SAMPLE_TEXTURE2D(_BaseMap, sampler_LinearClamp, i.uv + float2(px.x, -px.y)).rgb + SAMPLE_TEXTURE2D(_BaseMap, sampler_LinearClamp, i.uv - float2(px.x, px.y)).rgb) * 0.25;
                 col = ToonPop(col);
 
                 float bank = step(0.5, i.extra.y), ramp = i.extra.x;
                 // neighbouring terraces differ by a breath of light, so the layers read even on plain ground
                 col *= 1.0 + (i.level - 0.5) * 0.045 * (1.0 - bank);
-                // the banks between terraces: a touch deeper half way up, fading into the flats above and below
-                col *= 1.0 - 0.15 * bank * sin(ramp * 3.14159);
+                // the banks between terraces: a shade deeper, with a light lip along the top like the cut edge of a sheet
+                float dist = length(_WorldSpaceCameraPos - i.positionWS);
+                float lip = smoothstep(0.78, 0.86, ramp) * saturate(1.5 - dist / 500.0);
+                col *= lerp(1.0, lerp(0.8, 1.16, lip), bank);
 
                 float3 n = normalize(i.normalWS);
                 Light sun = GetMainLight(TransformWorldToShadowCoord(i.positionWS));
                 half3 sky = SampleSH(n);
                 half shadow = ToonShadow(sun.shadowAttenuation, i.positionWS);
                 // banks take the light of the flat ground, not of their own steep face: no dark stripes on shaded slopes
-                float3 nl = normalize(lerp(n, float3(0, 1, 0), 0.5 * bank));
+                float3 nl = normalize(lerp(n, float3(0, 1, 0), 0.65 * bank));
                 col = ToonLight(col, dot(nl, sun.direction), shadow, sun.color, sky, 1.0);
                 return half4(MixFog(col, i.fog), 1);
             }

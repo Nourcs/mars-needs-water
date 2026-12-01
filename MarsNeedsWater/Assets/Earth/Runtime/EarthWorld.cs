@@ -149,7 +149,8 @@ namespace MarsNeedsWater.Earth
             roadMat = EarthStreets.MakeMaterial();     // roads painted on the ground (EarthStreet.shader); plain colours if missing
 
             // every building, walls and roofs alike, is drawn by one material (EarthBuilding.shader)
-            Material building = Voxel.On ? ToyBuilding() : EarthBuildings.MakeMaterial();
+            Material building = Voxel.On ? VoxelMaterial() : EarthBuildings.MakeMaterial();
+            if (Voxel.On) flatMat = building;
             wallMats = new Material[Buildings.Chunks];
             for (int k = 0; k < wallMats.Length; k++) wallMats[k] = building;
         }
@@ -164,14 +165,6 @@ namespace MarsNeedsWater.Earth
             if (sh == null || !sh.isSupported) { Debug.LogWarning("EarthVoxel shader missing"); return Mat(null, 0.1f); }
             voxelMat = new Material(sh) { name = "EarthVoxel", enableInstancing = true };
             return voxelMat;
-        }
-
-        /// <summary>Buildings in the layered look: their true shapes, plain walls, simple framed windows (EarthToyBuilding.shader).</summary>
-        static Material ToyBuilding()
-        {
-            Shader sh = Shader.Find("MarsNeedsWater/EarthToyBuilding");
-            if (sh == null || !sh.isSupported) { Debug.LogWarning("EarthToyBuilding shader missing"); return EarthBuildings.MakeMaterial(); }
-            return new Material(sh) { name = "EarthToyBuilding" };
         }
 
         static Material VoxelGround()
@@ -427,7 +420,7 @@ namespace MarsNeedsWater.Earth
             Child(t, "Roads", p.Roads, roadMat != null ? roadMat : flatMat, false);
             MeshFilter decks = Child(t, "Bridges", p.Bridges, flatMat, true);
             if (decks != null) colliders.Enqueue(new KeyValuePair<long, MeshFilter>(t.Key, decks));
-            if (Voxel.On) Child(t, "Trees", p.Trees, VoxelMaterial(), true);
+            if (Voxel.On) Child(t, "Trees", p.Trees, flatMat, true);
             TreesShown(t);
 
             Place(t);
